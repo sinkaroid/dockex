@@ -86,10 +86,12 @@ Every redeployment follows this precise sequence:
 
 ## 5. Development & Testing Commands
 
-- **Compile Debug**:
+- **Compile Debug & Run Tests / Lint**:
   ```bash
   cargo check
   cargo build
+  cargo test
+  cargo clippy --all-targets -- -D warnings
   ```
 - **Compile Release**:
   ```bash
@@ -126,3 +128,53 @@ Every redeployment follows this precise sequence:
 - **CI/CD Workflow (`.github/workflows/release.yml`)**:
   - `publish-platforms` job matrix cross-compiles all target binaries and publishes each `@sinkaroid/dockex-*` platform package.
   - `publish-main-and-release` job updates root `optionalDependencies`, publishes `@sinkaroid/dockex` to NPM, creates git tag, and publishes GitHub Release with attached standalone archives.
+
+---
+
+## 7. Anti-Slop Engineering & Compiler Lint Discipline
+
+Derived from the repository's `rust-shapeshift` skill ([`.agents/skills/rust-shapeshift/resources/anti_slop_architecture_and_lint_discipline.md`](.agents/skills/rust-shapeshift/resources/anti_slop_architecture_and_lint_discipline.md)) and tailored for `dockex`'s synchronous, minimal-dependency CLI architecture:
+
+### A. Crate-Root Compiler Lint Lock
+
+Enforce strict zero-panic and bounds-safe checks directly at crate roots (`src/main.rs` and `src/bin/*.rs`) so runtime code cannot bypass invariants while `#[cfg(test)]` stays free of `#[allow(...)]` boilerplate:
+
+```rust
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::undocumented_unsafe_blocks,
+        clippy::indexing_slicing,
+        clippy::string_slice
+    )
+)]
+```
+
+### B. Banned Rust Slop Patterns & `dockex` Replacements
+
+1. **No `.unwrap()`, `.expect()`, or `Err => panic!(...)` in Runtime Paths**:
+   - Do not dodge `unwrap_used` with `match ... { Err(e) => panic!("{e}") }`.
+   - Propagate fallible I/O and parsing via `Result<T, E>` / `Option<T>`, or report an actionable error to `stderr` and exit cleanly (`exit(1)`) at the CLI entrypoint boundary.
+2. **No Unchecked Indexing or Raw String Slicing (`vec[i]`, `&s[a..b]`)**:
+   - Replace direct indexing and byte-offset slicing with `.get(...)`, `.first()`, `.starts_with(...)`, `.strip_prefix(...)`, and `.split_once(...)` — especially in Compose YAML scanning (`src/compose.rs`) and CLI flag parsing (`src/main.rs`).
+   - If substring slicing by byte index is unavoidable on dynamic text, clamp to UTF-8 char boundaries (`floor_char_boundary` / `ceil_char_boundary`) and access via `.get(s..e)`.
+3. **Borrow & Move Discipline (No `.clone()` Spam)**:
+   - Borrow `&str` / `&[T]` in helpers and move owned struct fields instead of cloning strings or vectors inside parsing loops.
+4. **Confined `unsafe` with Mandatory `// SAFETY:` Invariants**:
+   - `dockex` avoids `unsafe` by design. If OS/C FFI is ever introduced, place a `// SAFETY:` comment immediately above every `unsafe` block explaining why every precondition holds (`clippy::undocumented_unsafe_blocks`).
+5. **Typed Structs Over `serde_json::Value` Erasure**:
+   - Model structured contracts (Compose metadata, CLI arguments, `xtask` release/manifest payloads) with typed structs and enums.
+   - Reserve `serde_json::Value` **strictly** for genuinely schemaless user key-value storage (`dockex config set/get` in `src/config.rs`).
+6. **No Silent Error Swallowing & DRY Helpers**:
+   - Never discard critical file, JSON, or child-process I/O errors with `let _ = ...`. Reserve `let _ =` strictly for intentionally best-effort operations (e.g., optional Linux page-cache flushing resilience or non-critical prompt flush hints).
+   - Extract shared helper functions when logic repeats across sibling modules (`src/main.rs`, `src/redeploy.rs`, `src/bin/xtask.rs`), and keep functions shallow with early returns.
+7. **Real-World Fixtures Over Synthetic Placeholders**:
+   - Ground unit tests in realistic `compose.yaml` / `docker-compose.yml` structures (comments, quotes, `x-engine`, nested `services:`, `build:`/`image:` variants) rather than trivial synthetic placeholders.
+
+### C. Pre-Completion Verification Checklist
+
+- `cargo test` passes with realistic Compose and config cases.
+- `cargo clippy --all-targets -- -D warnings` passes with zero warnings and no runtime `#[allow(...)]` suppressions.
