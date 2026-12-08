@@ -70,17 +70,19 @@ fn flush_memory(step_num: u8, desc: &str, skip_flush: bool) {
     println!("\n🧠 [{step_num}/7] {desc}...");
 
     // PRD Goal: Zero fatal failures during memory flush optimization
-    let _ = Command::new("sync").status();
+    if let Err(err) = Command::new("sync").status() {
+        eprintln!("⚠️  [{step_num}/7] `sync` failed ({err}). Continuing deployment safely...");
+    }
 
     let status = Command::new("sh")
         .arg("-c")
         .arg("echo 3 | sudo tee /proc/sys/vm/drop_caches && free -h")
         .status();
 
-    if let Ok(s) = status {
-        if !s.success() {
-            println!("⚠️  [{step_num}/7] Cache flush was not permitted. Continuing deployment safely...");
-        }
+    if let Ok(s) = status
+        && !s.success()
+    {
+        println!("⚠️  [{step_num}/7] Cache flush was not permitted. Continuing deployment safely...");
     }
 }
 
@@ -124,11 +126,7 @@ pub fn execute_redeploy(explicit_engine: Option<&str>, skip_flush: bool) {
     // STACK SELECTION: Flag > Compose x-engine > Prompt
     // ==========================================
     let loaded_config = config::load_config();
-    let configured_engine = loaded_config
-        .get("engine")
-        .and_then(|v| v.as_str())
-        .filter(|e| *e == "podman" || *e == "docker")
-        .unwrap_or("docker");
+    let configured_engine = config::configured_engine(&loaded_config);
 
     let selected_engine_buf: String;
     let engine = if let Some(eng) = explicit_engine {
@@ -194,27 +192,7 @@ pub fn execute_redeploy(explicit_engine: Option<&str>, skip_flush: bool) {
     );
 
     // Prevent parent process from being killed by SIGINT when user hits Ctrl+C
-    #[cfg(unix)]
-    unsafe {
-        unsafe extern "C" {
-            fn signal(sig: std::os::raw::c_int, handler: usize) -> usize;
-        }
-        signal(2, 1); // SIGINT, SIG_IGN
-    }
-
-    #[cfg(windows)]
-    unsafe {
-        unsafe extern "system" {
-            fn SetConsoleCtrlHandler(
-                handler: Option<unsafe extern "system" fn(u32) -> i32>,
-                add: i32,
-            ) -> i32;
-        }
-        unsafe extern "system" fn ctrl_handler(_ctrl_type: u32) -> i32 {
-            1 // Handled: don't terminate parent
-        }
-        SetConsoleCtrlHandler(Some(ctrl_handler), 1);
-    }
+    ignore_parent_sigint();
 
     let mut logs_cmd = Command::new(engine);
     logs_cmd
@@ -224,8 +202,53 @@ pub fn execute_redeploy(explicit_engine: Option<&str>, skip_flush: bool) {
         .stderr(Stdio::inherit());
 
     #[cfg(unix)]
+    configure_child_sigint(&mut logs_cmd);
+
+    if let Err(err) = logs_cmd.status() {
+        eprintln!("⚠️  Failed to stream logs ({err}).");
+    }
+
+    println!("\n🔌 Detached from logs. Stack is running in detached mode.");
+    println!("✅ Deployment workflow completed successfully.");
+}
+
+#[cfg(unix)]
+fn ignore_parent_sigint() {
+    // SAFETY: `signal(SIGINT, SIG_IGN)` uses POSIX signal 2 (`SIGINT`) and sentinel `1` (`SIG_IGN`),
+    // avoiding dangling handlers so the parent survives `Ctrl+C` sent to the console process group.
     unsafe {
-        use std::os::unix::process::CommandExt;
+        unsafe extern "C" {
+            fn signal(sig: std::os::raw::c_int, handler: usize) -> usize;
+        }
+        signal(2, 1); // SIGINT, SIG_IGN
+    }
+}
+
+#[cfg(windows)]
+fn ignore_parent_sigint() {
+    unsafe extern "system" fn ctrl_handler(_ctrl_type: u32) -> i32 {
+        1 // Handled: don't terminate parent
+    }
+
+    // SAFETY: `ctrl_handler` matches the Win32 `PHANDLER_ROUTINE` (`extern "system" fn(u32) -> i32`)
+    // signature with static lifetime so `SetConsoleCtrlHandler` ignores console `Ctrl+C` in parent.
+    unsafe {
+        unsafe extern "system" {
+            fn SetConsoleCtrlHandler(
+                handler: Option<unsafe extern "system" fn(u32) -> i32>,
+                add: i32,
+            ) -> i32;
+        }
+        SetConsoleCtrlHandler(Some(ctrl_handler), 1);
+    }
+}
+
+#[cfg(unix)]
+fn configure_child_sigint(logs_cmd: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: The `pre_exec` hook runs between `fork` and `exec` and invokes only the async-signal-safe
+    // `signal(SIGINT, SIG_DFL)` (signal 2, handler 0) with no heap allocations or shared locks.
+    unsafe {
         logs_cmd.pre_exec(|| {
             unsafe extern "C" {
                 fn signal(sig: std::os::raw::c_int, handler: usize) -> usize;
@@ -234,9 +257,4 @@ pub fn execute_redeploy(explicit_engine: Option<&str>, skip_flush: bool) {
             Ok(())
         });
     }
-
-    let _ = logs_cmd.status();
-
-    println!("\n🔌 Detached from logs. Stack is running in detached mode.");
-    println!("✅ Deployment workflow completed successfully.");
 }

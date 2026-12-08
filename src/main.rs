@@ -1,3 +1,15 @@
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::undocumented_unsafe_blocks,
+        clippy::indexing_slicing,
+        clippy::string_slice
+    )
+)]
+
 mod compose;
 mod config;
 mod prompt;
@@ -7,12 +19,12 @@ use std::env;
 use std::process::exit;
 
 fn parse_engine_flag(args: &[String]) -> Option<String> {
-    if let Some(pos) = args.iter().position(|a| a == "--engine") {
-        if let Some(next_val) = args.get(pos + 1) {
-            let val = next_val.to_lowercase();
-            if val == "docker" || val == "podman" {
-                return Some(val);
-            }
+    if let Some(pos) = args.iter().position(|a| a == "--engine")
+        && let Some(next_val) = args.get(pos + 1)
+    {
+        let val = next_val.to_lowercase();
+        if val == "docker" || val == "podman" {
+            return Some(val);
         }
     }
 
@@ -82,51 +94,35 @@ fn main() {
     match command {
         "redeploy" | "deploy" => {
             let loaded_config = config::load_config();
-
-            let should_skip_flush = skip_flush
-                || loaded_config
-                    .get("flushMemory")
-                    .and_then(|v| v.as_bool())
-                    .map(|b| !b)
-                    .unwrap_or(false);
+            let should_skip_flush = skip_flush || config::should_skip_flush(&loaded_config);
 
             redeploy::execute_redeploy(explicit_engine.as_deref(), should_skip_flush);
         }
 
         "config" => {
-            let sub_action = args.get(1).map(|s| s.as_str());
-            let key = args.get(2).map(|s| s.as_str());
-            let value = args.get(3).map(|s| s.as_str());
-            let mut loaded_config = config::load_config();
+            let sub_action = args.get(1).map(String::as_str);
+            let key = args.get(2).map(String::as_str);
+            let value = args.get(3).map(String::as_str);
 
-            if sub_action == Some("set") && key.is_some() && value.is_some() {
-                let k = key.unwrap();
-                let v = value.unwrap();
-
-                let json_val = if v.eq_ignore_ascii_case("true") {
-                    serde_json::Value::Bool(true)
-                } else if v.eq_ignore_ascii_case("false") {
-                    serde_json::Value::Bool(false)
-                } else {
-                    serde_json::Value::String(v.to_string())
-                };
-
-                loaded_config.insert(k.to_string(), json_val);
-                if let Err(e) = config::save_config(&loaded_config) {
-                    eprintln!("❌ Failed to save config: {e}");
-                    exit(1);
+            match (sub_action, key, value) {
+                (Some("set"), Some(k), Some(v)) => {
+                    let mut loaded_config = config::load_config();
+                    config::set_cli_value(&mut loaded_config, k, v);
+                    if let Err(e) = config::save_config(&loaded_config) {
+                        eprintln!("❌ Failed to save config: {e}");
+                        exit(1);
+                    }
+                    println!("✅ Config updated: {k} = {v}");
                 }
-                println!("✅ Config updated: {k} = {v}");
-            } else if sub_action == Some("get") && key.is_some() {
-                let k = key.unwrap();
-                match loaded_config.get(k) {
-                    Some(serde_json::Value::String(s)) => println!("{k}: {s}"),
-                    Some(other) => println!("{k}: {other}"),
-                    None => println!("{k}: (not set)"),
+                (Some("get"), Some(k), _) => {
+                    let loaded_config = config::load_config();
+                    let rendered = config::format_cli_value(&loaded_config, k);
+                    println!("{k}: {rendered}");
                 }
-            } else {
-                println!("Usage: dockex config set <key> <value>");
-                println!("       dockex config get <key>");
+                _ => {
+                    println!("Usage: dockex config set <key> <value>");
+                    println!("       dockex config get <key>");
+                }
             }
         }
 
@@ -140,5 +136,25 @@ fn main() {
             );
             exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_engine_flag;
+
+    #[test]
+    fn test_parse_engine_flag_variants() {
+        let args = vec!["--engine".to_string(), "Podman".to_string()];
+        assert_eq!(parse_engine_flag(&args), Some("podman".to_string()));
+
+        let eq_args = vec!["--engine=Docker".to_string()];
+        assert_eq!(parse_engine_flag(&eq_args), Some("docker".to_string()));
+
+        let short_podman = vec!["redeploy".to_string(), "--podman".to_string()];
+        assert_eq!(parse_engine_flag(&short_podman), Some("podman".to_string()));
+
+        let invalid = vec!["--engine".to_string(), "containerd".to_string()];
+        assert_eq!(parse_engine_flag(&invalid), None);
     }
 }

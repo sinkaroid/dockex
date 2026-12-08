@@ -19,7 +19,9 @@ pub fn select_runtime_stack(default_engine: &str) -> String {
 
     let default_choice = if default == "docker" { "1" } else { "2" };
     print!("Enter choice [1/2 or docker/podman] (default: {default_choice}): ");
-    let _ = io::stdout().flush();
+    if let Err(err) = io::stdout().flush() {
+        eprintln!("⚠️  Failed to flush stdout prompt: {err}");
+    }
 
     let mut input = String::new();
     if io::stdin().read_line(&mut input).is_ok() {

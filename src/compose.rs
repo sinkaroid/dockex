@@ -64,8 +64,9 @@ pub fn parse_compose_content(
         let indent = line.chars().take_while(|&c| c == ' ').count();
 
         // Check for x-engine at root level
-        if indent == 0 && trimmed.starts_with("x-engine:") {
-            let raw_val = &trimmed["x-engine:".len()..];
+        if indent == 0
+            && let Some(raw_val) = trimmed.strip_prefix("x-engine:")
+        {
             let clean = clean_yaml_val(raw_val).to_lowercase();
             if clean == "docker" || clean == "podman" {
                 engine = Some(clean);
@@ -119,8 +120,7 @@ pub fn parse_compose_content(
                     } else if indent > base_indent {
                         // Properties inside current service
                         if let Some(ref mut s) = current_service {
-                            if trimmed.starts_with("image:") {
-                                let raw_val = &trimmed["image:".len()..];
+                            if let Some(raw_val) = trimmed.strip_prefix("image:") {
                                 let clean = clean_yaml_val(raw_val);
                                 if !clean.is_empty() {
                                     s.image = clean;
@@ -213,5 +213,20 @@ services:
         assert_eq!(meta.services.len(), 1);
         assert_eq!(meta.services[0].name, "api");
         assert_eq!(meta.services[0].image, "my-registry/api:v1");
+    }
+
+    #[test]
+    fn test_parse_inline_comments_and_quoted_engine() {
+        let yaml = r#"
+x-engine: 'docker' # prefer docker on this host
+services:
+  proxy:
+    image: nginx:1.27-alpine # reverse proxy
+"#;
+        let meta = parse_compose_content("compose.yml", PathBuf::from("compose.yml"), yaml);
+        assert_eq!(meta.engine, Some("docker".to_string()));
+        assert_eq!(meta.services.len(), 1);
+        assert_eq!(meta.services[0].name, "proxy");
+        assert_eq!(meta.services[0].image, "nginx:1.27-alpine");
     }
 }
