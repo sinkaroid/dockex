@@ -1,6 +1,6 @@
 # dockex
 
-Docker & Podman Compose orchestration across server fleets. Lightweight native CLI, `dockex` standardizes container redeployments with pre-flight stack inspection, automated resource pruning, resilient Linux kernel page-cache flushing, and clean log detachment.
+Docker & Podman compose orchestration across server fleets. Lightweight native CLI, `@sinkaroid/dockex` standardizes container redeployments with pre-flight stack inspection, automated resource pruning, resilient Linux kernel page-cache flushing, and clean log detachment.
 
 ---
 
@@ -12,7 +12,7 @@ At the same time, naive one-liners that hardcode `echo 3 | sudo tee /proc/sys/vm
 
 ## The Solutions
 
-`dockex` packages the entire redeployment workflow into a lightweight, zero-runtime native Rust binary, delivering a deterministic 7-step lifecycle with minimal startup overhead and predictable cross-environment behavior.
+dockex runs the entire redeployment workflow into a lightweight, zero-runtime native Rust binary, delivering a deterministic 7-step lifecycle with minimal startup overhead and predictable cross-environment behavior.
 
 ### Core Design
 
@@ -92,7 +92,7 @@ Engine resolution order:
 
 ## Configuration
 
-Settings are stored in `~/.dockex.json`, with read fallback to legacy `~/.shipx.json` and `~/.dockerized.json`:
+Settings are persisted in `.dockex.json` inside your user home directory (`$HOME/.dockex.json` on Linux/macOS, `%USERPROFILE%\.dockex.json` on Windows), with read fallback to legacy `.shipx.json` and `.dockerized.json`:
 
 ```bash
 # Set default container engine to Podman
